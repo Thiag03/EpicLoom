@@ -1,16 +1,23 @@
 import { createContext, useContext, useState, type ReactNode } from 'react'
-import type { Backlog } from '../lib/api'
+import type { Backlog, Creado } from '../lib/api'
 
 type Ctx = {
   backlog: Backlog | null
   setBacklog: (b: Backlog | null) => void
+  creados: Creado[]
+  setCreados: (c: Creado[]) => void
 }
 
 const BacklogContext = createContext<Ctx | null>(null)
 
 export function BacklogProvider({ children }: { children: ReactNode }) {
   const [backlog, setBacklog] = useState<Backlog | null>(null)
-  return <BacklogContext.Provider value={{ backlog, setBacklog }}>{children}</BacklogContext.Provider>
+  const [creados, setCreados] = useState<Creado[]>([])
+  return (
+    <BacklogContext.Provider value={{ backlog, setBacklog, creados, setCreados }}>
+      {children}
+    </BacklogContext.Provider>
+  )
 }
 
 export function useBacklog() {

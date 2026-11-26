@@ -1,7 +1,9 @@
 import html
+import json
 import os
+import time
+
 from pathlib import Path
-from time import time
 from urllib.parse import quote
 
 from dotenv import load_dotenv
@@ -12,9 +14,9 @@ from pydantic import BaseModel
 from crear_en_azure import ETIQUETA, TIPO_HU, Azure, a_html_lista
 from generar_backlog import (
     MODELO,
+    REINTENTOS,
     PLANTILLA,
-    ErrorGemini,
-    generar_backlog,
+    limpiar_json,
     validar,
 )
 
@@ -36,36 +38,82 @@ class CrearIn(BaseModel):
     confirmar: bool = False
 
 def llamar_gemini(client, prompt):
-    """Reintenta si Gemini está saturado y prueba un modelo de respaldo."""
+    """Reintenta las solicitudes cuando Gemini presenta saturación temporal."""
     ultimo = None
-    for modelo in (MODELO, "gemini-2.5-flash"):
-        for espera in (0, 3, 8):
+
+    for espera in (0, 5, 15, 30):
+        if espera:
+            print(f"Gemini ocupado. Nuevo intento en {espera} segundos...")
             time.sleep(espera)
-            try:
-                return client.models.generate_content(
-                    model=modelo,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
-                )
-            except Exception as e:
-                ultimo = e
-                texto = str(e)
-                if "503" not in texto and "UNAVAILABLE" not in texto and "429" not in texto:
-                    raise
+
+        try:
+            respuesta = client.models.generate_content(
+                model=MODELO,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json"
+                },
+            )
+
+            return (respuesta.text or "").strip()
+
+        except Exception as e:
+            ultimo = e
+            texto = str(e)
+
+            if not any(codigo in texto for codigo in ("503", "UNAVAILABLE", "429")):
+                raise
+
+            print(f"Error temporal de Gemini: {texto}")
+
     raise ultimo
+
+def llamar_gemini(client, prompt):
+    """Genera un backlog con Gemini y reintenta ante errores temporales."""
+    ultimo = None
+
+    for espera in (0, 3, 8):
+        time.sleep(espera)
+
+        try:
+            respuesta = client.models.generate_content(
+                model=MODELO,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json"
+                },
+            )
+
+            return (respuesta.text or "").strip()
+
+        except Exception as e:
+            ultimo = e
+            texto = str(e)
+
+            if not any(codigo in texto for codigo in ("503", "UNAVAILABLE", "429")):
+                raise
+
+    raise ultimo
+
 
 @app.post("/api/generar")
 def generar(body: GenerarIn):
+
     api_key = os.environ.get("GEMINI_API_KEY")
+
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="Falta GEMINI_API_KEY en la configuración del servidor.",
+            detail="Falta GEMINI_API_KEY en la configuración del servidor."
         )
 
     texto = body.necesidad.strip()
+
     if not texto:
-        raise HTTPException(status_code=400, detail="La necesidad está vacía.")
+        raise HTTPException(
+            status_code=400,
+            detail="La necesidad está vacía."
+        )
 
     prompt = (
         PLANTILLA
@@ -73,22 +121,57 @@ def generar(body: GenerarIn):
         .replace("{{NECESIDAD}}", texto)
     )
 
-    try:
-        client = genai.Client(api_key=api_key)
-        candidato, avisos = generar_backlog(client, prompt)
-        return {"backlog": candidato, "avisos": avisos}
+    client = genai.Client(api_key=api_key)
 
-    except ErrorGemini as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:
-        print(f"Error inesperado en /api/generar: {exc}")
-        raise HTTPException(
-            status_code=500,
-            detail="Ocurrió un error inesperado al generar el backlog.",
-        ) from exc
+    ultimo_error = ""
 
+    for intento in range(1, REINTENTOS + 1):
+
+        extra = (
+            f"\n\nTu respuesta anterior tuvo este problema: "
+            f"{ultimo_error}. Corrígelo."
+            if ultimo_error
+            else ""
+        )
+
+        try:
+            salida = llamar_gemini(client, prompt + extra)
+
+        except Exception as e:
+            print(f"Error Gemini: {e}")
+
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini no está disponible temporalmente. Intenta nuevamente."
+            )
+
+        try:
+            candidato = json.loads(limpiar_json(salida))
+
+        except json.JSONDecodeError as e:
+            ultimo_error = f"JSON mal formado ({e})"
+            print(f"Intento {intento} falló: {ultimo_error}")
+            continue
+
+        errores, avisos = validar(candidato)
+
+        if errores:
+            ultimo_error = "; ".join(errores)
+            print(
+                f"Intento {intento} con errores de validación: "
+                f"{ultimo_error}"
+            )
+            continue
+
+        return {
+            "backlog": candidato,
+            "avisos": avisos
+        }
+
+    raise HTTPException(
+        status_code=422,
+        detail=f"No se pudo obtener un backlog válido: {ultimo_error}"
+    )
 
 @app.post("/api/crear")
 def crear(body: CrearIn):
