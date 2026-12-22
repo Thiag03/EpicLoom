@@ -1,14 +1,35 @@
+export type Tarea = {
+  titulo: string
+  descripcion: string
+}
+
 export type Historia = {
   titulo: string
   descripcion: string
   criterios: string[]
-  tareas: string[]
+  tareas: Tarea[]
 }
-export type Feature = { titulo: string; descripcion: string; historias: Historia[] }
-export type Epica = { titulo: string; descripcion: string; features: Feature[] }
+
+export type Feature = {
+  titulo: string
+  descripcion: string
+  historias: Historia[]
+}
+
+export type Epica = {
+  titulo: string
+  descripcion: string
+  features: Feature[]
+}
+
 export type Backlog = { epica: Epica }
 
-export type Creado = { tipo: string; id: number; titulo: string; url: string }
+export type Creado = {
+  tipo: string
+  id: number
+  titulo: string
+  url: string
+}
 
 async function post<T>(url: string, body: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -16,6 +37,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
+
   if (!res.ok) {
     let msg = `Error ${res.status}`
     try {
@@ -26,6 +48,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
     }
     throw new Error(msg)
   }
+
   return res.json() as Promise<T>
 }
 
@@ -37,3 +60,4 @@ export const crear = (backlog: Backlog, confirmar = false) =>
     backlog,
     confirmar,
   })
+

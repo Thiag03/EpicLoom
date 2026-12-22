@@ -7,7 +7,7 @@ import time
 from google import genai
 
 MODELO = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
-REINTENTOS = int(os.environ.get("GEMINI_REINTENTOS", "3"))
+REINTENTOS = int(os.environ.get("GEMINI_REINTENTOS", "5"))
 
 PLANTILLA = """{{NORMAS}}
 
@@ -34,9 +34,18 @@ Respeta exactamente esta estructura y estos nombres de propiedades:
               "Dado [contexto], cuando [acción], entonces [resultado verificable]."
             ],
             "tareas": [
-              "Diseñar ...",
-              "Implementar ...",
-              "Probar ..."
+            {
+                "titulo": "Diseñar la vista de reservas",
+                "descripcion": "Crear la interfaz para consultar las reservas existentes, mostrando sala, fecha y horarios."
+            },
+            {
+                "titulo": "Implementar la consulta de reservas",
+                "descripcion": "Desarrollar la funcionalidad que obtiene y presenta las reservas registradas."
+            },
+            {
+                "titulo": "Probar la consulta de reservas",
+                "descripcion": "Verificar que las reservas se visualicen correctamente y que la información corresponda a los datos registrados."
+            }
             ]
           }
         ]
@@ -50,6 +59,10 @@ REGLAS ADICIONALES DE CALIDAD
 - Genera entre 2 y 5 features.
 - Cada feature debe contener entre 1 y 5 historias.
 - Cada historia debe contener entre 3 y 5 criterios y entre 3 y 5 tareas.
+- Cada tarea debe ser un objeto con exactamente dos propiedades: "titulo" y "descripcion".
+- Cada tarea debe tener un "titulo" breve, concreto y comenzar con un verbo en infinitivo.
+- Cada tarea debe tener una "descripcion" clara que explique el trabajo técnico que se debe realizar.
+- No repitas el título en la descripción; explica el resultado esperado de la actividad.
 - No agregues propiedades diferentes a las mostradas.
 - No incluyas comentarios, texto antes o después del JSON ni bloques Markdown.
 - Conserva los roles, reglas, restricciones y alcance indicados en la necesidad.
@@ -57,12 +70,10 @@ REGLAS ADICIONALES DE CALIDAD
 - Si falta información, redacta de forma general sin asumir datos no proporcionados.
 - Evita duplicar historias o dividir una misma capacidad sin aportar valor.
 - Cada criterio debe poder comprobarse objetivamente.
-- Las tareas deben ser actividades concretas y comenzar con un verbo en infinitivo.
 
 NECESIDAD
 {{NECESIDAD}}
 """
-
 
 class ErrorGemini(Exception):
     """Error controlado al consultar el servicio de Gemini."""
@@ -180,17 +191,41 @@ def validar(datos):
                     elif not re.match(r"^\s*Dado\b", criterio, re.IGNORECASE) or not re.search(r",\s*cuando\b", criterio, re.IGNORECASE) or not re.search(r",\s*entonces\b", criterio, re.IGNORECASE):
                         errores.append(f"{ref_h}: criterio {k} no cumple el formato Dado-Cuando-Entonces")
 
+
             tareas = historia.get("tareas")
             if not isinstance(tareas, list):
                 errores.append(f"{ref_h}: 'tareas' debe ser una lista")
             else:
                 if not 3 <= len(tareas) <= 5:
-                    errores.append(f"{ref_h}: debe tener entre 3 y 5 tareas; tiene {len(tareas)}")
+                    errores.append(
+                        f"{ref_h}: debe tener entre 3 y 5 tareas; tiene {len(tareas)}"
+                    )
+
                 for k, tarea in enumerate(tareas, 1):
-                    if not _texto_no_vacio(tarea):
-                        errores.append(f"{ref_h}: tarea {k} vacía o inválida")
-                    elif not _es_infinitivo(tarea):
-                        errores.append(f"{ref_h}: tarea {k} debe comenzar con un verbo en infinitivo")
+                    ref_t = f"{ref_h}, tarea {k}"
+
+                    if not isinstance(tarea, dict):
+                        errores.append(
+                            f"{ref_t}: debe ser un objeto con titulo y descripcion"
+                        )
+                        continue
+
+                    if set(tarea.keys()) != {"titulo", "descripcion"}:
+                        errores.append(
+                            f"{ref_t}: debe contener exactamente titulo y descripcion"
+                        )
+
+                    titulo_t = tarea.get("titulo")
+                    if not _texto_no_vacio(titulo_t):
+                        errores.append(f"{ref_t}: falta el título")
+                    elif not _es_infinitivo(titulo_t):
+                        errores.append(
+                            f"{ref_t}: el título debe comenzar con un verbo en infinitivo"
+                        )
+
+                    descripcion_t = tarea.get("descripcion")
+                    if not _texto_no_vacio(descripcion_t):
+                        errores.append(f"{ref_t}: falta la descripción")
 
     return errores, avisos
 
@@ -207,15 +242,40 @@ def limpiar_json(texto):
     return t.strip()
 
 
+
 def _codigo_error(error):
+    """Extrae el código HTTP de los errores del SDK de Gemini."""
+
     for atributo in ("status_code", "code"):
         valor = getattr(error, atributo, None)
+
         try:
             if valor is not None:
                 return int(valor)
         except (TypeError, ValueError):
             pass
+
+    # Revisar la respuesta HTTP asociada al error.
+    respuesta = getattr(error, "response", None)
+
+    if respuesta is not None:
+        valor = getattr(respuesta, "status_code", None)
+
+        try:
+            if valor is not None:
+                return int(valor)
+        except (TypeError, ValueError):
+            pass
+
+    # Revisar el contenido del mensaje del error.
+    mensaje = str(error)
+
+    for codigo in (429, 500, 502, 503, 504):
+        if str(codigo) in mensaje:
+            return codigo
+
     return None
+
 
 
 def generar_backlog(client, prompt):
@@ -239,7 +299,9 @@ def generar_backlog(client, prompt):
             codigo = _codigo_error(exc)
             temporal = codigo in (429, 500, 502, 503, 504)
             if temporal and intento < REINTENTOS:
-                time.sleep(min(2 ** (intento - 1), 8))
+                espera = min(2 ** intento, 16)
+                print(f"Gemini ocupado. Reintento {intento + 1}/{REINTENTOS} en {espera} segundos...")
+                time.sleep(espera)
                 continue
             if temporal:
                 raise ErrorGemini(

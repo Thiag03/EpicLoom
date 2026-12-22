@@ -15,7 +15,7 @@ Requisitos:
       AZDO_ORG       nombre de tu organización (dev.azure.com/ESTE_NOMBRE)
       AZDO_PROJECT   nombre del proyecto
       AZDO_PAT       Personal Access Token con permiso Work Items: Read & write
-      AZDO_PROCESS   "scrum" o "agile" (por defecto "scrum")
+      AZDO_PROCESS   "scrum" o "agile" (por defecto "agile")
 """
 import argparse
 import html
@@ -53,29 +53,68 @@ def a_html_lista(items):
 
 
 class Azure:
+
     def __init__(self, org, proyecto, pat):
+        self.org = org
+        self.proyecto = proyecto
         self.base = f"https://dev.azure.com/{org}/{quote(proyecto)}"
         self.auth = ("", pat)
 
+    def comprobar_conexion(self):
+        url = f"https://dev.azure.com/{self.org}/_apis/projects/{quote(self.proyecto)}?api-version={VERSION_API}"
+
+        r = requests.get(url, auth=self.auth, timeout=30)
+
+        print("Estado de conexión:", r.status_code, flush=True)
+        print("Respuesta Azure:", r.text[:1000], flush=True)
+
+        r.raise_for_status()
+
     def crear(self, tipo, campos, url_padre=None):
-        ops = [{"op": "add", "path": f"/fields/{k}", "value": v} for k, v in campos.items()]
+        ops = [
+            {"op": "add", "path": f"/fields/{k}", "value": v}
+            for k, v in campos.items()
+        ]
+
         if url_padre:
             ops.append({
                 "op": "add",
                 "path": "/relations/-",
-                "value": {"rel": "System.LinkTypes.Hierarchy-Reverse", "url": url_padre},
+                "value": {
+                    "rel": "System.LinkTypes.Hierarchy-Reverse",
+                    "url": url_padre
+                }
             })
+
         url = f"{self.base}/_apis/wit/workitems/${quote(tipo)}?api-version={VERSION_API}"
+
         r = requests.post(
             url,
             json=ops,
             auth=self.auth,
             headers={"Content-Type": "application/json-patch+json"},
-            timeout=60,
+            timeout=60
         )
+
         if r.status_code >= 400:
-            raise RuntimeError(f"Azure respondió {r.status_code} al crear {tipo}: {r.text[:500]}")
-        d = r.json()
+            raise RuntimeError(
+                f"Azure respondió {r.status_code} al crear {tipo}: {r.text[:500]}"
+            )
+
+        try:
+            d = r.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Azure devolvió una respuesta que no es JSON. "
+                f"Estado: {r.status_code}. "
+                f"Contenido: {r.text[:1000]}"
+            ) from exc
+
+        if "id" not in d or "url" not in d:
+            raise RuntimeError(
+                f"Azure respondió sin los datos esperados: {str(d)[:1000]}"
+            )
+
         return d["id"], d["url"]
 
 
@@ -86,7 +125,8 @@ def mostrar_arbol(epica, tipo_hu):
         for h in f["historias"]:
             print(f"    [{tipo_hu}] {h['titulo']}  ({len(h['criterios'])} criterios)")
             for t in h["tareas"]:
-                print(f"      [Task] {t}")
+                print(f"      [Task] {t['titulo']}")
+                print(f"        Descripción: {t.get('descripcion', '')}")
 
 
 def main():
@@ -140,11 +180,15 @@ def main():
                 registrar(tipo_hu, h["titulo"], wid)
 
                 for t in h["tareas"]:
+                    titulo_tarea = t["titulo"]
+                    descripcion_tarea = t.get("descripcion", "")
+
                     wid, _ = az.crear("Task", {
-                        "System.Title": t,
+                        "System.Title": titulo_tarea,
+                        "System.Description": html.escape(descripcion_tarea),
                         "System.Tags": ETIQUETA,
                     }, url_h)
-                    registrar("Task", t, wid)
+                    registrar("Task", titulo_tarea, wid)
     except RuntimeError as e:
         print("\nSe detuvo por un error:", e)
         print("Lo ya creado quedó registrado en creados.json. Revisa Azure antes de reintentar "

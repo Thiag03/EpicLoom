@@ -2,6 +2,7 @@ import html
 import json
 import os
 import time
+import requests
 
 from pathlib import Path
 from urllib.parse import quote
@@ -24,6 +25,35 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 app = FastAPI(title="EpicLoom API")
+
+@app.get("/api/azure/comprobar")
+def comprobar_azure():
+    org = os.getenv("AZDO_ORG")
+    proyecto = os.getenv("AZDO_PROJECT")
+    pat = os.getenv("AZDO_PAT")
+
+    if not all([org, proyecto, pat]):
+        raise HTTPException(
+            status_code=500,
+            detail="Falta configurar AZDO_ORG, AZDO_PROJECT o AZDO_PAT"
+        )
+
+    cliente = Azure(org, proyecto, pat)
+
+    try:
+        cliente.comprobar_conexion()
+        return {
+            "conectado": True,
+            "organizacion": org,
+            "proyecto": proyecto,
+            "mensaje": "Conexión con Azure DevOps exitosa"
+        }
+    except requests.exceptions.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No fue posible conectar con Azure DevOps: {str(exc)}"
+        ) from exc
+
 
 with open(BASE_DIR / "normas.txt", encoding="utf-8") as archivo:
     NORMAS = archivo.read()
@@ -67,34 +97,6 @@ def llamar_gemini(client, prompt):
             print(f"Error temporal de Gemini: {texto}")
 
     raise ultimo
-
-def llamar_gemini(client, prompt):
-    """Genera un backlog con Gemini y reintenta ante errores temporales."""
-    ultimo = None
-
-    for espera in (0, 3, 8):
-        time.sleep(espera)
-
-        try:
-            respuesta = client.models.generate_content(
-                model=MODELO,
-                contents=prompt,
-                config={
-                    "response_mime_type": "application/json"
-                },
-            )
-
-            return (respuesta.text or "").strip()
-
-        except Exception as e:
-            ultimo = e
-            texto = str(e)
-
-            if not any(codigo in texto for codigo in ("503", "UNAVAILABLE", "429")):
-                raise
-
-    raise ultimo
-
 
 @app.post("/api/generar")
 def generar(body: GenerarIn):
@@ -175,6 +177,8 @@ def generar(body: GenerarIn):
 
 @app.post("/api/crear")
 def crear(body: CrearIn):
+    print(">>> SE EJECUTO EL ENDPOINT /api/crear", flush=True)
+
     errores, avisos = validar(body.backlog)
     if errores:
         raise HTTPException(status_code=422, detail=errores)
@@ -208,8 +212,8 @@ def crear(body: CrearIn):
     org = os.environ["AZDO_ORG"]
     proyecto = os.environ["AZDO_PROJECT"]
     tipo_hu = TIPO_HU.get(
-        os.environ.get("AZDO_PROCESS", "scrum").lower(),
-        TIPO_HU["scrum"],
+        os.environ.get("AZDO_PROCESS", "agile").lower(),
+        TIPO_HU["agile"],
     )
     az = Azure(org, proyecto, os.environ["AZDO_PAT"])
     creados = []
@@ -264,20 +268,48 @@ def crear(body: CrearIn):
                 registrar(tipo_hu, historia["titulo"], work_item_id)
 
                 for tarea in historia["tareas"]:
+                    titulo_tarea = tarea["titulo"]
+                    descripcion_tarea = tarea.get("descripcion", "")
+
                     work_item_id, _ = az.crear(
                         "Task",
                         {
-                            "System.Title": tarea,
+                            "System.Title": titulo_tarea,
+                            "System.Description": html.escape(descripcion_tarea),
                             "System.Tags": ETIQUETA,
                         },
                         url_historia,
                     )
-                    registrar("Task", tarea, work_item_id)
+                    registrar("Task", titulo_tarea, work_item_id)
 
-    except RuntimeError as exc:
+    except requests.exceptions.RequestException as exc:
+        print(f"Error de conexión con Azure DevOps: {exc}")
         raise HTTPException(
             status_code=502,
-            detail={"error": str(exc), "creados": creados},
+            detail={
+                "error": str(exc),
+                "creados": creados,
+            },
+        ) from exc
+
+    except RuntimeError as exc:
+        print(f"Error al crear elementos en Azure: {exc}")
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": str(exc),
+                "creados": creados,
+            },
+        ) from exc
+
+    except Exception as exc:
+        print(f"Error inesperado al publicar en Azure: {exc}")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "error": str(exc),
+                "creados": creados,
+            },
         ) from exc
 
     return {

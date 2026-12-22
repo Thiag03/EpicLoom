@@ -167,15 +167,22 @@ export default function Review() {
                 <div>
                   <h3 className="text-sm font-medium">Tareas</h3>
                   <ul className="mt-3 space-y-2">
-                    {selected.tareas.map((t) => (
+                    {selected.tareas.map((t, index) => (
                       <li
-                        key={t}
-                        className="flex items-center justify-between gap-4 rounded-md bg-surface px-4 py-3 text-sm"
+                        key={`${selected.id}-tarea-${index}`}
+                        className="flex items-start justify-between gap-4 rounded-md bg-surface px-4 py-3 text-sm"
                       >
-                        <span>
-                          <span className="mr-4 text-[10px] font-semibold text-[#8a6a10]">TA</span>
-                          {t}
-                        </span>
+                        <div className="min-w-0">
+                          <p className="font-medium">
+                            <span className="mr-3 text-[10px] font-semibold text-[#8a6a10]">TA</span>
+                            {t.titulo}
+                          </p>
+                          {t.descripcion && (
+                            <p className="mt-2 pl-8 text-xs leading-5 text-muted">
+                              {t.descripcion}
+                            </p>
+                          )}
+                        </div>
                         <span className="shrink-0 text-xs text-ok">Completa</span>
                       </li>
                     ))}

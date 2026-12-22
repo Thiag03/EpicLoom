@@ -1,4 +1,4 @@
-import type { Backlog, Creado } from './api'
+ import type { Backlog, Creado, Tarea } from './api'
 
 export type NodeType = 'EP' | 'FE' | 'US' | 'TA'
 
@@ -8,13 +8,14 @@ export type Nodo = {
   title: string
   descripcion?: string
   criterios?: string[]
-  tareas?: string[]
+  tareas?: Tarea[]
   parent?: string
   children?: Nodo[]
 }
 
 export function construir(b: Backlog): Nodo {
   const e = b.epica
+
   return {
     id: 'ep',
     type: 'EP',
@@ -37,7 +38,8 @@ export function construir(b: Backlog): Nodo {
         children: h.tareas.map((t, k) => ({
           id: `ta${i}-${j}-${k}`,
           type: 'TA' as const,
-          title: t,
+          title: t.titulo,
+          descripcion: t.descripcion,
           parent: h.titulo,
         })),
       })),
@@ -51,6 +53,7 @@ export function aplanar(n: Nodo): Nodo[] {
 
 export function editarDescripcion(b: Backlog, id: string, texto: string): Backlog {
   const epica = structuredClone(b.epica)
+
   if (id === 'ep') {
     epica.descripcion = texto
   } else if (id.startsWith('fe')) {
@@ -59,15 +62,25 @@ export function editarDescripcion(b: Backlog, id: string, texto: string): Backlo
     const [i, j] = id.slice(2).split('-').map(Number)
     epica.features[i].historias[j].descripcion = texto
   }
+
   return { epica }
 }
 
-export type Conteo = { features: number; historias: number; tareas: number; total: number }
+export type Conteo = {
+  features: number
+  historias: number
+  tareas: number
+  total: number
+}
 
 export function contar(b: Backlog): Conteo {
   const fs = b.epica.features
   const historias = fs.reduce((n, f) => n + f.historias.length, 0)
-  const tareas = fs.reduce((n, f) => n + f.historias.reduce((k, h) => k + h.tareas.length, 0), 0)
+  const tareas = fs.reduce(
+    (n, f) => n + f.historias.reduce((k, h) => k + h.tareas.length, 0),
+    0,
+  )
+
   return { features: fs.length, historias, tareas, total: 1 + fs.length + historias + tareas }
 }
 
