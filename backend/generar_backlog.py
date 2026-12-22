@@ -68,7 +68,9 @@ REGLAS ADICIONALES DE CALIDAD
 - Conserva los roles, reglas, restricciones y alcance indicados en la necesidad.
 - No inventes funcionalidades, pantallas, permisos, estados, integraciones ni reglas.
 - Si falta información, redacta de forma general sin asumir datos no proporcionados.
-- Evita duplicar historias o dividir una misma capacidad sin aportar valor.
+- No repitas títulos de historias dentro de una misma feature.
+- No repitas títulos de tareas dentro de una misma historia.
+- Evita dividir una misma capacidad sin aportar valor.
 - Cada criterio debe poder comprobarse objetivamente.
 
 NECESIDAD
@@ -85,6 +87,11 @@ class ErrorGemini(Exception):
 
 def _texto_no_vacio(valor):
     return isinstance(valor, str) and bool(valor.strip())
+
+
+def _normalizar_titulo(texto):
+    """Normaliza títulos para detectar duplicados por espacios o mayúsculas."""
+    return re.sub(r"\s+", " ", texto.strip()).casefold()
 
 
 def _es_infinitivo(texto):
@@ -136,7 +143,7 @@ def validar(datos):
         if not _texto_no_vacio(feature.get("titulo")):
             errores.append(f"{ref_f} sin título")
         else:
-            titulo_f = feature["titulo"].strip().casefold()
+            titulo_f = _normalizar_titulo(feature["titulo"])
             if titulo_f in titulos_features:
                 errores.append(f"{ref_f}: título duplicado")
             titulos_features.add(titulo_f)
@@ -150,6 +157,8 @@ def validar(datos):
             continue
         if not 1 <= len(historias) <= 5:
             errores.append(f"{ref_f}: debe tener entre 1 y 5 historias; tiene {len(historias)}")
+
+        titulos_historias = set()
 
         for j, historia in enumerate(historias, 1):
             ref_h = f"{ref_f}, HU {j}"
@@ -166,6 +175,10 @@ def validar(datos):
             else:
                 if len(titulo.strip()) > 80:
                     errores.append(f"{ref_h}: el título supera los 80 caracteres")
+                titulo_h = _normalizar_titulo(titulo)
+                if titulo_h in titulos_historias:
+                    errores.append(f"{ref_h}: título de historia duplicado dentro de {ref_f}")
+                titulos_historias.add(titulo_h)
                 if not _es_infinitivo(titulo):
                     errores.append(f"{ref_h}: el título debe comenzar con un verbo en infinitivo")
 
@@ -201,6 +214,8 @@ def validar(datos):
                         f"{ref_h}: debe tener entre 3 y 5 tareas; tiene {len(tareas)}"
                     )
 
+                titulos_tareas = set()
+
                 for k, tarea in enumerate(tareas, 1):
                     ref_t = f"{ref_h}, tarea {k}"
 
@@ -218,10 +233,15 @@ def validar(datos):
                     titulo_t = tarea.get("titulo")
                     if not _texto_no_vacio(titulo_t):
                         errores.append(f"{ref_t}: falta el título")
-                    elif not _es_infinitivo(titulo_t):
-                        errores.append(
-                            f"{ref_t}: el título debe comenzar con un verbo en infinitivo"
-                        )
+                    else:
+                        titulo_t_normalizado = _normalizar_titulo(titulo_t)
+                        if titulo_t_normalizado in titulos_tareas:
+                            errores.append(f"{ref_t}: título de tarea duplicado dentro de {ref_h}")
+                        titulos_tareas.add(titulo_t_normalizado)
+                        if not _es_infinitivo(titulo_t):
+                            errores.append(
+                                f"{ref_t}: el título debe comenzar con un verbo en infinitivo"
+                            )
 
                     descripcion_t = tarea.get("descripcion")
                     if not _texto_no_vacio(descripcion_t):
